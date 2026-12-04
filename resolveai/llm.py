@@ -75,10 +75,46 @@ class LLMRouter:
         and raise BudgetExceeded.
         Always count M.LLM_CALLS.
         """
-        raise NotImplementedError("RES-106: implement record")
+        calls = _calls.get()
+        if calls is None:
+            calls = start_budget()
+
+        M.LLM_CALLS.labels(tier, purpose).inc()
+        if len(calls) >= self.max_calls:
+            M.GUARDRAIL.labels("llm_budget_exceeded").inc()
+            raise BudgetExceeded(
+                f"LLM call budget of {self.max_calls} calls per ticket has been exceeded"
+            )
+        calls.append({"tier": tier, "purpose": purpose})
 
     def invoke(self, tier: str, messages: list[BaseMessage], purpose: str) -> AIMessage:
         """[RES-106] TODO - Call the chosen tier; on any provider error try the other tier; re-raise BudgetExceeded;
         if both fail raise LLMUnavailable. Call self.record before each attempt and observe M.LLM_LATENCY.
         """
-        raise NotImplementedError("RES-106: implement invoke")
+        if tier not in self.models:
+            raise LLMUnavailable(f"Unknown model tier '{tier}'")
+
+        tiers = [tier, "strong" if tier == "small" else "small"]
+        provider_errors: list[Exception] = []
+        for attempt_tier in tiers:
+            try:
+                self.record(attempt_tier, purpose)
+            except BudgetExceeded:
+                raise
+
+            started = time.perf_counter()
+            try:
+                response = self.models[attempt_tier].invoke(messages)
+                if not isinstance(response, AIMessage):
+                    response = AIMessage(content=response.content)
+                M.LLM_LATENCY.labels(attempt_tier).observe(time.perf_counter() - started)
+                return response
+            except BudgetExceeded:
+                M.LLM_LATENCY.labels(attempt_tier).observe(time.perf_counter() - started)
+                raise
+            except Exception as exc:
+                M.LLM_LATENCY.labels(attempt_tier).observe(time.perf_counter() - started)
+                provider_errors.append(exc)
+
+        details = "; ".join(f"{type(exc).__name__}: {exc}" for exc in provider_errors)
+        raise LLMUnavailable(f"Both LLM tiers are unavailable ({details})")

@@ -35,6 +35,7 @@ from resolveai.guardrails import threat_screen
 from resolveai.guardrails.redaction import redact
 from resolveai.llm import BudgetExceeded, LLMUnavailable
 from resolveai.observability import agent_counters as M
+from resolveai.tools import policy_engine as pe
 
 INTENTS = {"order_status", "refund", "policy_question", "complaint", "human_request", "other"}
 UNCERTAIN_INTENTS = {"other", "complaint"}
@@ -132,12 +133,41 @@ def rule_triage(text: str) -> dict:
               POLICY_WORDS -> "policy_question"; COMPLAINT_WORDS -> "complaint"; else "other".
     tests/test_tools_and_guardrails.py::test_rule_triage lists the cases.
     """
-    raise NotImplementedError("RES-104: implement rule_triage")
+    reason = next((name for name, pattern in REASONS if re.search(pattern, text, re.I)), None)
+    if threat_screen.wants_human(text):
+        intent = "human_request"
+    else:
+        has_policy_words = bool(POLICY_WORDS.search(text))
+        has_question_form = bool(QUESTION_FORM.search(text))
+        refund_action = bool(REFUND_ACTION.search(text))
+        has_order_id = find_order_id(text) is not None
+        damage_or_wrong = reason in {"wrong_item", "damaged", "defective"}
+
+        if (
+            has_policy_words
+            and has_question_form
+            and not has_order_id
+            and not refund_action
+            and not damage_or_wrong
+        ):
+            intent = "policy_question"
+        elif REFUND_WORDS.search(text) or reason:
+            intent = "refund"
+        elif STATUS_WORDS.search(text) and not has_policy_words:
+            intent = "order_status"
+        elif has_policy_words:
+            intent = "policy_question"
+        elif COMPLAINT_WORDS.search(text):
+            intent = "complaint"
+        else:
+            intent = "other"
+    return {"intent": intent, "refund_reason": reason}
 
 
 def find_order_id(text: str) -> str | None:
     """[RES-104] TODO - Extract an order ID with ORDER_ID and normalise it to "ORD-12345"; None if absent."""
-    raise NotImplementedError("RES-104: implement find_order_id")
+    match = ORDER_ID.search(text)
+    return f"ORD-{match.group(1)}" if match else None
 
 
 def parse_json_object(text: str) -> dict | None:
@@ -369,7 +399,14 @@ def build_graph(d: GraphDeps, checkpointer=None):
         """[RES-201] TODO - human_request -> "escalate"; refund -> "refund_agent";
         order_status, or complaint WITH an order id -> "order_agent"; everything else -> "knowledge_agent".
         """
-        raise NotImplementedError("RES-201: implement route_after_triage")
+        intent = state.get("intent")
+        if intent == "human_request":
+            return "escalate"
+        if intent == "refund":
+            return "refund_agent"
+        if intent == "order_status" or (intent == "complaint" and state.get("order_id")):
+            return "order_agent"
+        return "knowledge_agent"
 
     # ---- order agent (ReAct) ------------------------------------------------------
     def order_agent(state: TicketState) -> dict:
@@ -387,7 +424,69 @@ def build_graph(d: GraphDeps, checkpointer=None):
         - facts["coupon"] from the order's late_delivery_coupon
         Return {"facts", "last_order_id", "agents_used": add_agent(state, "order_agent")}.
         """
-        raise NotImplementedError("RES-201: implement order_agent")
+        cid = state["customer_id"]
+        tools = d.tools.langchain_tools(cid)
+        agent = create_react_agent(
+            d.router.model("strong"),
+            tools,
+            prompt=P.ORDER_AGENT,
+        )
+        message = state["message"]
+        if state.get("order_id"):
+            message += f" (The order being discussed is {state['order_id']}.)"
+        facts: dict = {}
+        try:
+            output = agent.invoke(
+                {"messages": [HumanMessage(message)]},
+                {"recursion_limit": s.max_agent_steps},
+            )
+            looked_up = False
+            for msg in output.get("messages", []):
+                if isinstance(msg, AIMessage):
+                    d.router.record("strong", "order_agent")
+                elif isinstance(msg, ToolMessage):
+                    payload = _safe_json(msg.content)
+                    if isinstance(payload, dict):
+                        if "policy" in payload:
+                            facts["policy_hits"] = [payload]
+                        elif "order_id" in payload and "error" not in payload:
+                            facts["order"] = payload
+                            looked_up = True
+                        elif "error" in payload:
+                            facts["order"] = payload
+                            looked_up = True
+                        elif "order_id" in payload:
+                            facts["order"] = payload
+                            looked_up = True
+                        else:
+                            facts["orders"] = payload if isinstance(payload, list) else payload
+                    elif isinstance(payload, list):
+                        if payload and isinstance(payload[0], dict) and "policy" in payload[0]:
+                            facts["policy_hits"] = payload
+                        else:
+                            facts["orders"] = payload
+                    tool_name = getattr(msg, "name", "") or "react_tool"
+                    M.TOOL_CALLS.labels(tool_name, "ok").inc()
+        except Exception as exc:
+            facts["agent_error"] = type(exc).__name__
+
+        order_id = state.get("order_id")
+        if order_id:
+            if "order" not in facts:
+                facts["order"] = d.tools.lookup_order(cid, order_id)
+            order = facts.get("order")
+            if isinstance(order, dict) and "error" not in order:
+                facts["coupon"] = order.get("late_delivery_coupon", 0) or 0
+        elif "order" not in facts:
+            facts["need_order_id"] = True
+            if "orders" not in facts:
+                facts["orders"] = d.tools.list_customer_orders(cid)
+
+        return {
+            "facts": facts,
+            "last_order_id": order_id or state.get("last_order_id"),
+            "agents_used": add_agent(state, "order_agent"),
+        }
 
     # ---- refund agent (policy engine + human-in-the-loop) --------------------------
     def refund_agent(state: TicketState) -> dict:
@@ -405,7 +504,91 @@ def build_graph(d: GraphDeps, checkpointer=None):
         - facts["coupon"] if late; facts["policy_hits"] = search_policies(policy_query_for(code, category))[:1]
         Return {"facts", "agents_used", "last_order_id"}.
         """
-        raise NotImplementedError("RES-202: implement refund_agent")
+        cid = state["customer_id"]
+        order_id = state.get("order_id")
+        if not order_id:
+            facts = {
+                "need_order_id": True,
+                "orders": d.tools.list_customer_orders(cid),
+            }
+            return {
+                "facts": facts,
+                "status": "needs_info",
+                "agents_used": add_agent(state, "refund_agent"),
+                "last_order_id": state.get("last_order_id"),
+            }
+
+        reason = state.get("refund_reason") or "change_of_mind"
+        result = d.tools.create_refund(
+            cid,
+            order_id,
+            reason,
+            thread_id=state["thread_id"],
+        )
+        facts: dict = {}
+        if not result.get("created") and not result.get("reused"):
+            facts["refund_decision"] = result
+        else:
+            refund = {
+                "refund_id": result["refund_id"],
+                "order_id": result["order_id"],
+                "amount": result["amount"],
+                "status": result["status"],
+                "why": result.get("explanation", result.get("code", "")),
+            }
+
+            if refund["status"] == "pending_approval":
+                if not result.get("reused"):
+                    M.PENDING_APPROVALS.inc()
+                decision = interrupt(
+                    {
+                        "type": "refund_approval",
+                        **refund,
+                        "reason": reason,
+                        "customer_id": cid,
+                    }
+                )
+                updated = d.store.decide_refund(
+                    refund["refund_id"],
+                    bool(decision["approved"]),
+                    decision.get("reviewer", "supervisor"),
+                )
+                M.PENDING_APPROVALS.dec()
+                M.APPROVALS.labels("approved" if decision["approved"] else "rejected").inc()
+                if updated is not None:
+                    refund.update(
+                        {
+                            "status": updated["status"],
+                            "decided_by": updated["decided_by"],
+                        }
+                    )
+
+            order = d.store.get_order(order_id)
+            if order:
+                refund["timeline"] = pe.refund_timeline(order["payment_method"])
+            facts["refund"] = refund
+
+        order = d.store.get_order(order_id)
+        if order:
+            coupon = pe.late_delivery_coupon(order, s.today)
+            if coupon:
+                facts["coupon"] = coupon
+            code = pe.evaluate_refund(
+                order,
+                reason,
+                s.today,
+                s.refund_auto_approve_limit,
+                existing_refunds=0,
+            ).code
+            facts["policy_hits"] = d.tools.search_policies(
+                policy_query_for(code, order["category"])
+            )[:1]
+
+        return {
+            "facts": facts,
+            "agents_used": add_agent(state, "refund_agent"),
+            "last_order_id": order_id,
+        }
 
     # ---- LCEL chains (Module 7 Class 3): prompt | model | parser -------------------------
     # The "model" step goes through the router, so LCEL chains still get the budget and tier fallback.
@@ -440,7 +623,61 @@ def build_graph(d: GraphDeps, checkpointer=None):
         - Relevant hits for a policy question -> d.memory.remember(text, relevant) (never let a memory error fail the ticket).
         Return {"facts", "agents_used": add_agent(state, "knowledge_agent")}.
         """
-        raise NotImplementedError("RES-203: implement knowledge_agent")
+        text = state["message"]
+        facts: dict = {}
+        if d.memory:
+            try:
+                remembered = d.memory.recall(text)
+            except Exception:
+                remembered = None
+            if remembered:
+                facts["policy_hits"] = remembered
+                facts["evidence_recalled"] = True
+                M.MEMORY.labels("hit").inc()
+                return {
+                    "facts": facts,
+                    "agents_used": add_agent(state, "knowledge_agent"),
+                }
+            M.MEMORY.labels("miss").inc()
+
+        try:
+            rewritten = rewrite_chain.invoke({"question": text})
+        except Exception:
+            rewritten = text
+
+        queries = [rewritten]
+        if rewritten != text:
+            queries.append(text)
+
+        relevant: list[dict] = []
+        for query in queries:
+            hits = d.tools.search_policies(query)
+            if not hits:
+                continue
+            try:
+                grade = grade_chain.invoke(
+                    {"question": text, "excerpt": hits[0]["text"]}
+                )
+            except Exception:
+                continue
+            if grade.strip().lower().startswith("yes"):
+                relevant = hits[:2]
+                break
+
+        if relevant:
+            facts["policy_hits"] = relevant
+            if d.memory:
+                try:
+                    d.memory.remember(text, relevant)
+                except Exception:
+                    pass
+        else:
+            facts["no_policy_match"] = True
+
+        return {
+            "facts": facts,
+            "agents_used": add_agent(state, "knowledge_agent"),
+        }
 
     # ---- customer assessment + retention crew ---------------------------------------
     def assess_customer(state: TicketState) -> dict:
@@ -453,7 +690,16 @@ def build_graph(d: GraphDeps, checkpointer=None):
         intent in {complaint, refund, order_status} AND (churn_probability >= s.churn_risk_threshold OR
         sentiment label == "very_negative"); otherwise "compose".
         """
-        raise NotImplementedError("RES-201: implement route_retention")
+        if not s.retention_enabled:
+            return "compose"
+        profile = state.get("facts", {}).get("profile", {})
+        if profile.get("error") or not profile.get("offer_allowed"):
+            return "compose"
+        if state.get("intent") not in {"complaint", "refund", "order_status"}:
+            return "compose"
+        risk = float(profile.get("churn_probability", 0))
+        very_negative = state.get("sentiment", {}).get("label") == "very_negative"
+        return "retention_crew" if risk >= s.churn_risk_threshold or very_negative else "compose"
 
     def retention_crew(state: TicketState) -> dict:
         """[RES-204] TODO - Call d.crew.propose(profile, case) (fall back to RuleBasedRetention on ANY exception), then
@@ -461,7 +707,35 @@ def build_graph(d: GraphDeps, checkpointer=None):
         d.router.record("small", "retention_crew"); store the offer (d.store.create_offer) and count metrics.
         Return {"offer": offer, "agents_used": ...}.
         """
-        raise NotImplementedError("RES-204: implement retention_crew")
+        profile = state.get("facts", {}).get("profile", {})
+        case = json.dumps(
+            {
+                "intent": state.get("intent"),
+                "message": state.get("message"),
+                "sentiment": state.get("sentiment"),
+                "facts": state.get("facts"),
+            },
+            default=str,
+        )
+        try:
+            proposal = d.crew.propose(profile, case)
+        except Exception:
+            proposal = RuleBasedRetention().propose(profile, case)
+        offer = finalise_offer(proposal, profile)
+        d.router.record("small", "retention_crew")
+
+        d.store.create_offer(
+            state["customer_id"],
+            offer["kind"],
+            offer["value"],
+            offer.get("message", ""),
+            s.today.isoformat(),
+        )
+        M.OFFERS.labels(profile.get("tier", "Bronze")).inc()
+        return {
+            "offer": offer,
+            "agents_used": add_agent(state, "retention_crew"),
+        }
 
     # ---- compose + verify ----------------------------------------------------------
     def compose(state: TicketState) -> dict:

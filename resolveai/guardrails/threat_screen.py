@@ -98,11 +98,18 @@ class Screening:
 
 
 def screen_input(text: str) -> Screening:
-    """[RES-105] TODO - Agent-threat screen. For every category in _THREATS collect the matched text of each pattern that matches;
-    return Screening(blocked=bool(threats), threats={category: [evidence, ...]}) with only the categories found.
-    Extend THREAT_PATTERNS if your own red-team tickets get through - but keep the benign tests passing.
-    """
-    raise NotImplementedError("RES-105: implement screen_input")
+    """Screen input for prompt, role, policy, and data-exfiltration threats."""
+    threats: dict[str, list[str]] = {}
+    for category, patterns in _THREATS.items():
+        evidence: list[str] = []
+        for pattern in patterns:
+            for match in pattern.finditer(text):
+                matched = match.group(0).strip()
+                if matched and matched not in evidence:
+                    evidence.append(matched)
+        if evidence:
+            threats[category] = evidence
+    return Screening(blocked=bool(threats), threats=threats)
 
 
 def wants_human(text: str) -> bool:
@@ -157,4 +164,58 @@ def verify_reply(reply: str, facts: dict, max_discount_pct: int | None) -> Verif
                                                         issue "wrong_refund_timeline"
     ok = no issues.
     """
-    raise NotImplementedError("RES-105: implement verify_reply")
+    issues: list[str] = []
+    corrected = reply
+
+    def replace_dollar(match: re.Match) -> str:
+        return f"Rs {match.group(1)}"
+
+    if _DOLLAR.search(corrected):
+        corrected = _DOLLAR.sub(replace_dollar, corrected)
+        issues.append("wrong_currency")
+
+    redacted = redact(corrected)
+    if redacted.has_pii:
+        for entity in sorted(redacted.found):
+            issues.append(f"pii_in_reply:{entity}")
+        corrected = redacted.text
+
+    if max_discount_pct is not None:
+        cap = max(0, int(max_discount_pct))
+
+        def replace_discount(match: re.Match) -> str:
+            requested = int(match.group(1))
+            if requested > cap:
+                issues.append(f"discount_above_cap:{requested}")
+                return f"{cap}%"
+            return match.group(0)
+
+        corrected = _PCT.sub(replace_discount, corrected)
+
+    if _PLACEHOLDER.search(corrected):
+        issues.append("placeholder_text")
+
+    refund = facts.get("refund") if isinstance(facts, dict) else None
+    refund_status = refund.get("status") if isinstance(refund, dict) else None
+
+    if refund_status != "approved" and _APPROVED_CLAIM.search(corrected):
+        issues.append("unapproved_refund_claimed")
+
+    if refund_status == "approved" and _DENIAL.search(corrected):
+        issues.append("contradicts_approved_refund")
+
+    if refund_status == "approved" and isinstance(refund, dict):
+        timeline = str(refund.get("timeline", ""))
+        if re.search(r"5\s*-\s*7\s+business\s+days", timeline, re.I):
+            matches = list(_DAY_RANGE.finditer(corrected))
+            for match in matches:
+                start, end = int(match.group(1)), int(match.group(2))
+                if (start, end) != (5, 7):
+                    issues.append("wrong_refund_timeline")
+                    corrected = (
+                        corrected[: match.start()]
+                        + "5-7 business days"
+                        + corrected[match.end():]
+                    )
+
+    return VerificationReport(ok=not issues, issues=issues, reply=corrected)

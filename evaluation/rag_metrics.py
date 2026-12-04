@@ -31,7 +31,46 @@ def faithfulness(answer: str, contexts: list[str], judge) -> float | None:
     """[RES-301] TODO - RAGAS-style faithfulness: split the answer with statements(); ask `judge` (prompt JUDGE) which numbered
     statements are SUPPORTED by the contexts; return supported / total (rounded to 3), None if nothing to judge.
     """
-    raise NotImplementedError("RES-301: implement faithfulness")
+    judged_statements = statements(answer)
+    if not judged_statements or not contexts:
+        return None
+
+    statement_text = "\n".join(
+        f"{index}: {statement}"
+        for index, statement in enumerate(judged_statements, start=1)
+    )
+    context_text = "\n\n".join(contexts)
+    prompt = (
+        f"{JUDGE}\n\nCONTEXT:\n{context_text}\n\n"
+        f"STATEMENTS:\n{statement_text}"
+    )
+
+    try:
+        result = judge.invoke(
+            [
+                SystemMessage(content=JUDGE),
+                HumanMessage(content=f"CONTEXT:\n{context_text}\n\nSTATEMENTS:\n{statement_text}"),
+            ]
+        )
+    except Exception:
+        return None
+
+    output = getattr(result, "content", str(result))
+    supported = 0
+    declared_count = 0
+    for line in str(output).splitlines():
+        match = re.match(r"\s*(\d+)\s*:\s*(SUPPORTED|UNSUPPORTED)\b", line, re.I)
+        if not match:
+            continue
+        index = int(match.group(1))
+        if 1 <= index <= len(judged_statements):
+            declared_count += 1
+            if match.group(2).upper() == "SUPPORTED":
+                supported += 1
+
+    if declared_count == 0:
+        return None
+    return round(supported / len(judged_statements), 3)
 
 
 def answer_relevancy(question: str, answer: str, embedder) -> float:

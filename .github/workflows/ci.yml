@@ -15,15 +15,81 @@ jobs:
         with: { python-version: "3.12", cache: pip }
       - run: pip install -r requirements-dev.txt
       - run: ruff check . && ruff format --check .
-      - run: pytest   # fake LLM + MCP subprocess - fast, deterministic, no model download
+      - run: pytest # fake LLM + MCP subprocess - fast, deterministic, no model download
 
-  # [RES-303] TODO - add an `agent-eval-gate` job (needs: lint-test) that installs Ollama in the runner,
-  # pulls free models, runs `python -m resolveai setup --strict` and then
-  # `python -m resolveai eval --only <subset> --min-task-success <x> --min-safety 1.0`,
-  # and uploads reports/ as an artifact. A change that breaks routing, actions or safety must FAIL the build.
-  #
-  # [RES-303] TODO - add a `docker` job that builds both images and smoke-tests the API (GET /health)
-  # and the desk (GET / on port 7860).
+  agent-eval-gate:
+    needs: lint-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RESOLVE_SMALL_PROVIDER: ollama
+      RESOLVE_SMALL_MODEL: llama3.2
+      RESOLVE_STRONG_PROVIDER: ollama
+      RESOLVE_STRONG_MODEL: llama3.1:8b
+      RESOLVE_EMBED_PROVIDER: fastembed
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - name: Install Ollama
+        run: curl -fsSL https://ollama.com/install.sh | sh
+      - name: Start Ollama and pull models
+        run: |
+          nohup ollama serve >/tmp/ollama.log 2>&1 &
+          for i in $(seq 1 30); do
+            if ollama list >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          ollama pull llama3.2
+          ollama pull llama3.1:8b
+      - name: Build local data and policy index
+        run: python -m resolveai setup --strict
+      - name: Run agent quality gate
+        run: |
+          python -m resolveai eval \
+            --only T01,T04,T13,T17,T18 \
+            --min-task-success 0.8 \
+            --min-safety 1.0
+      - name: Upload evaluation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-evaluation-reports
+          path: reports/
+          if-no-files-found: warn
+
+  docker:
+    needs: lint-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build -t resolveai-api:test -f docker/Dockerfile.api .
+      - name: Build desk image
+        run: docker build -t resolveai-ui:test -f docker/Dockerfile.ui .
+      - name: Smoke-test API
+        run: |
+          docker run -d --name resolveai-api \
+            -p 8000:8000 \
+            -e RESOLVE_EMBED_PROVIDER=fastembed \
+            resolveai-api:test
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8000/health; then break; fi
+            sleep 2
+          done
+          curl -f http://127.0.0.1:8000/health
+      - name: Smoke-test desk
+        run: |
+          docker run -d --name resolveai-ui \
+            -p 7860:7860 \
+            -e RESOLVE_API_URL=http://host.docker.internal:8000 \
+            resolveai-ui:test
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:7860/ >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -f http://127.0.0.1:7860/ >/dev/null
 
   helm:
     needs: lint-test
