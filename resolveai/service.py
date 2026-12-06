@@ -38,6 +38,7 @@ class ResolveService:
         tracer=None,
         checkpointer=None,
     ):
+        self._checkpoint_conn: sqlite3.Connection | None = None
         self.s = s = settings or get_settings()
         self.store = store or Store(s.db_path)
         if retriever is None:
@@ -47,25 +48,41 @@ class ResolveService:
         self.retriever = retriever
         self.toolkit = Toolkit(self.store, s, retriever)
         self.router = router or LLMRouter.from_settings(s)
+        self._owns_tracer = not bool(tracer)
         self.tracer = tracer or TraceStore(s.trace_db)
-        if checkpointer is None:
-            s.checkpoint_db.parent.mkdir(parents=True, exist_ok=True)
-            checkpointer = SqliteSaver(sqlite3.connect(str(s.checkpoint_db), check_same_thread=False))
-        if memory is None and s.memory_enabled:
-            memory = EvidenceMemory.for_retriever(retriever, s)
-        self.memory = memory
-        deps = GraphDeps(
-            s,
-            self.store,
-            self.toolkit,
-            self.router,
-            retriever,
-            crew if crew is not None else CrewAIRetention(s),
-            memory,
-            self.tracer,
-        )
-        self.graph = build_graph(deps, checkpointer)
-        M.PENDING_APPROVALS.set(len(self.store.pending_refunds()))  # survives restarts
+        try:
+            if checkpointer is None:
+                s.checkpoint_db.parent.mkdir(parents=True, exist_ok=True)
+                self._checkpoint_conn = sqlite3.connect(str(s.checkpoint_db), check_same_thread=False)
+                checkpointer = SqliteSaver(self._checkpoint_conn)
+            if memory is None and s.memory_enabled:
+                memory = EvidenceMemory.for_retriever(retriever, s)
+            self.memory = memory
+            deps = GraphDeps(
+                s,
+                self.store,
+                self.toolkit,
+                self.router,
+                retriever,
+                crew if crew is not None else CrewAIRetention(s),
+                memory,
+                self.tracer,
+            )
+            self.graph = build_graph(deps, checkpointer)
+            M.PENDING_APPROVALS.set(len(self.store.pending_refunds()))  # survives restarts
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Close SQLite resources owned by this service."""
+        if self._checkpoint_conn is not None:
+            conn = self._checkpoint_conn
+            self._checkpoint_conn = None
+            conn.close()
+        if self._owns_tracer:
+            self._owns_tracer = False
+            self.tracer.close()
 
     @staticmethod
     def _config(thread_id: str) -> dict:

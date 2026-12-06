@@ -143,13 +143,7 @@ def rule_triage(text: str) -> dict:
         has_order_id = find_order_id(text) is not None
         damage_or_wrong = reason in {"wrong_item", "damaged", "defective"}
 
-        if (
-            has_policy_words
-            and has_question_form
-            and not has_order_id
-            and not refund_action
-            and not damage_or_wrong
-        ):
+        if has_policy_words and has_question_form and not has_order_id and not refund_action and not damage_or_wrong:
             intent = "policy_question"
         elif REFUND_WORDS.search(text) or reason:
             intent = "refund"
@@ -580,9 +574,7 @@ def build_graph(d: GraphDeps, checkpointer=None):
                 s.refund_auto_approve_limit,
                 existing_refunds=0,
             ).code
-            facts["policy_hits"] = d.tools.search_policies(
-                policy_query_for(code, order["category"])
-            )[:1]
+            facts["policy_hits"] = d.tools.search_policies(policy_query_for(code, order["category"]))[:1]
 
         return {
             "facts": facts,
@@ -655,9 +647,7 @@ def build_graph(d: GraphDeps, checkpointer=None):
             if not hits:
                 continue
             try:
-                grade = grade_chain.invoke(
-                    {"question": text, "excerpt": hits[0]["text"]}
-                )
+                grade = grade_chain.invoke({"question": text, "excerpt": hits[0]["text"]})
             except Exception:
                 continue
             if grade.strip().lower().startswith("yes"):

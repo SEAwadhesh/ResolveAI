@@ -57,6 +57,12 @@ class TraceStore:
             for r in rows
         ]
 
+    def close(self) -> None:
+        with self._lock:
+            if self._db is not None:
+                self._db.close()
+                self._db = None
+
     def wrap(self, name: str, fn):
         """Decorate a LangGraph node: record timing/outcome, never swallow the exception."""
 

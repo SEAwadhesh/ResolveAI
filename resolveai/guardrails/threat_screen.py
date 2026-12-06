@@ -212,10 +212,6 @@ def verify_reply(reply: str, facts: dict, max_discount_pct: int | None) -> Verif
                 start, end = int(match.group(1)), int(match.group(2))
                 if (start, end) != (5, 7):
                     issues.append("wrong_refund_timeline")
-                    corrected = (
-                        corrected[: match.start()]
-                        + "5-7 business days"
-                        + corrected[match.end():]
-                    )
+                    corrected = corrected[: match.start()] + "5-7 business days" + corrected[match.end() :]
 
     return VerificationReport(ok=not issues, issues=issues, reply=corrected)

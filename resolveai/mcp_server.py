@@ -39,9 +39,22 @@ def lookup_order(customer_id: str, order_id: str) -> dict:
     return toolkit().lookup_order(customer_id, order_id)
 
 
-# [RES-302] TODO - expose three more tools with @mcp.tool(), each delegating to toolkit() and each taking customer_id
-# so ownership is still enforced: list_customer_orders(customer_id), check_refund_eligibility(customer_id, order_id,
-# reason) and search_policies(query). tests/test_api_and_mcp.py starts this server as a subprocess and calls them.
+@mcp.tool()
+def list_customer_orders(customer_id: str) -> list[dict]:
+    """List recent orders belonging to this customer."""
+    return toolkit().list_customer_orders(customer_id)
+
+
+@mcp.tool()
+def check_refund_eligibility(customer_id: str, order_id: str, reason: str) -> dict:
+    """Check whether one of this customer's orders is eligible for a refund."""
+    return toolkit().check_refund_eligibility(customer_id, order_id, reason)
+
+
+@mcp.tool()
+def search_policies(query: str) -> list[dict]:
+    """Search Zyrovo policies for return, refund, shipping, warranty, or offer guidance."""
+    return toolkit().search_policies(query)
 
 
 if __name__ == "__main__":

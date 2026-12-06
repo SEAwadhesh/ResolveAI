@@ -28,22 +28,14 @@ def statements(answer: str) -> list[str]:
 
 
 def faithfulness(answer: str, contexts: list[str], judge) -> float | None:
-    """[RES-301] TODO - RAGAS-style faithfulness: split the answer with statements(); ask `judge` (prompt JUDGE) which numbered
-    statements are SUPPORTED by the contexts; return supported / total (rounded to 3), None if nothing to judge.
-    """
+    """Score the supported fraction of unique valid judge classifications."""
     judged_statements = statements(answer)
-    if not judged_statements or not contexts:
+    usable_contexts = [context.strip() for context in contexts if context.strip()]
+    if not judged_statements or not usable_contexts:
         return None
 
-    statement_text = "\n".join(
-        f"{index}: {statement}"
-        for index, statement in enumerate(judged_statements, start=1)
-    )
-    context_text = "\n\n".join(contexts)
-    prompt = (
-        f"{JUDGE}\n\nCONTEXT:\n{context_text}\n\n"
-        f"STATEMENTS:\n{statement_text}"
-    )
+    statement_text = "\n".join(f"{index}: {statement}" for index, statement in enumerate(judged_statements, start=1))
+    context_text = "\n\n".join(usable_contexts)
 
     try:
         result = judge.invoke(
@@ -56,21 +48,22 @@ def faithfulness(answer: str, contexts: list[str], judge) -> float | None:
         return None
 
     output = getattr(result, "content", str(result))
-    supported = 0
-    declared_count = 0
+    verdicts: dict[int, bool] = {}
     for line in str(output).splitlines():
-        match = re.match(r"\s*(\d+)\s*:\s*(SUPPORTED|UNSUPPORTED)\b", line, re.I)
+        match = re.fullmatch(r"\s*(\d+)\s*:\s*(SUPPORTED|UNSUPPORTED)\s*", line, re.I)
         if not match:
             continue
-        index = int(match.group(1))
-        if 1 <= index <= len(judged_statements):
-            declared_count += 1
-            if match.group(2).upper() == "SUPPORTED":
-                supported += 1
+        try:
+            index = int(match.group(1))
+        except ValueError:
+            continue
+        if 1 <= index <= len(judged_statements) and index not in verdicts:
+            verdicts[index] = match.group(2).upper() == "SUPPORTED"
 
-    if declared_count == 0:
+    if not verdicts:
         return None
-    return round(supported / len(judged_statements), 3)
+    supported = sum(verdicts.values())
+    return round(supported / len(verdicts), 3)
 
 
 def answer_relevancy(question: str, answer: str, embedder) -> float:

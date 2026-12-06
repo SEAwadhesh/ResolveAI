@@ -82,9 +82,7 @@ class LLMRouter:
         M.LLM_CALLS.labels(tier, purpose).inc()
         if len(calls) >= self.max_calls:
             M.GUARDRAIL.labels("llm_budget_exceeded").inc()
-            raise BudgetExceeded(
-                f"LLM call budget of {self.max_calls} calls per ticket has been exceeded"
-            )
+            raise BudgetExceeded(f"LLM call budget of {self.max_calls} calls per ticket has been exceeded")
         calls.append({"tier": tier, "purpose": purpose})
 
     def invoke(self, tier: str, messages: list[BaseMessage], purpose: str) -> AIMessage:

@@ -129,7 +129,15 @@ def evaluate(golden: Path = GOLDEN, only: set[str] | None = None, factory=fresh_
         for case in cases:  # each case gets a fresh database: side effects never leak between cases
             case_dir = Path(tmp) / case["id"]
             case_dir.mkdir()
-            rows.append(check_case(case, factory(case_dir), rag_judge))
+            svc = None
+            try:
+                svc = factory(case_dir)
+                rows.append(check_case(case, svc, rag_judge))
+            finally:
+                if svc is not None:
+                    close = getattr(svc, "close", None)
+                    if callable(close):
+                        close()
             r = rows[-1]
             print(
                 f"[{'PASS' if r['passed'] else 'FAIL'}] {r['id']} {r['type']:<12} {r.get('latency_s', 0):>6}s "
