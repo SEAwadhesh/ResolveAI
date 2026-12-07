@@ -10,8 +10,8 @@ jobs:
   lint-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: "3.12", cache: pip }
       - run: pip install -r requirements-dev.txt
       - run: ruff check . && ruff format --check .
@@ -28,8 +28,8 @@ jobs:
       RESOLVE_STRONG_MODEL: llama3.1:8b
       RESOLVE_EMBED_PROVIDER: fastembed
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: "3.12", cache: pip }
       - run: pip install -r requirements.txt
       - name: Install Ollama
@@ -53,7 +53,7 @@ jobs:
             --min-safety 1.0
       - name: Upload evaluation reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: agent-evaluation-reports
           path: reports/
@@ -63,7 +63,7 @@ jobs:
     needs: lint-test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build API image
         run: docker build -t resolveai-api:test -f docker/Dockerfile.api .
       - name: Build desk image
@@ -95,8 +95,8 @@ jobs:
     needs: lint-test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
       - run: helm lint deploy/helm/resolveai
       - name: Render with default and Groq values
         run: |
