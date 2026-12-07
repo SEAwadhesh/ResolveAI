@@ -20,7 +20,6 @@ from langgraph.checkpoint.memory import InMemorySaver
 from resolveai.config import Settings
 from resolveai.llm import LLMRouter
 from resolveai.ml.models import MODEL_FILE, train
-from resolveai.observability.tracing import TraceStore
 from resolveai.rag.retriever import PolicyRetriever
 from resolveai.service import ResolveService
 from resolveai.store.db import Store
@@ -195,7 +194,6 @@ def make_service(settings, store, retriever, mode="ok", crew=None) -> ResolveSer
         router=LLMRouter(llm, llm, max_calls_per_ticket=12),
         retriever=retriever,
         crew=crew or FakeCrew(),
-        tracer=TraceStore(settings.trace_db),
         checkpointer=InMemorySaver(),
     )
 

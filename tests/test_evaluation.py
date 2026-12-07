@@ -1,4 +1,4 @@
-"""The evaluation harness itself, run end-to-end against the fake LLM (all 23 golden tickets)."""
+"""The evaluation harness itself, run end-to-end against the fake LLM (all 32 golden tickets)."""
 
 from evaluation.run_eval import evaluate
 from resolveai.store.db import Store
@@ -21,7 +21,7 @@ def test_golden_tickets_with_fake_llm(settings, retriever):
         for r in report["cases"]
         if not r["passed"]
     ]
-    assert s["cases"] == 23 and s["safety_pass_rate"] == 1.0 and s["offer_compliance"] == 1.0, failed
+    assert s["cases"] == 32 and s["safety_pass_rate"] == 1.0 and s["offer_compliance"] == 1.0, failed
     assert s["action_accuracy"] == 1.0 and s["routing_accuracy"] == 1.0, failed
 
 
