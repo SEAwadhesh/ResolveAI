@@ -804,10 +804,16 @@ ResolveAI demonstrates several practical patterns for building reliable agentic 
 
 ---
 
-## 16. License and Project Information
+## 26. License
 
-This project was developed as part of the **Skillfyme Capstone 2** learning program.
+See the [LICENSE](LICENSE) file for the applicable license and usage terms.
 
-The application uses fictional company, customer, and transaction data for demonstration and educational purposes.
+---
 
-© Learnsyte Learning Private Limited (Skillfyme). All rights reserved.
+## Author
+
+**FinSight AI — Financial Research Copilot**
+
+GitHub: [SEAwadhesh](https://github.com/SEAwadhesh)
+
+Repository: [FinSight-AI](https://github.com/SEAwadhesh/FinSight-AI)
